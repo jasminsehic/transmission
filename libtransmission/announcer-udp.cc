@@ -323,7 +323,6 @@ struct tau_announce_request
         TAU_ANNOUNCE_EVENT_COMPLETED = 1,
         TAU_ANNOUNCE_EVENT_STARTED = 2,
         TAU_ANNOUNCE_EVENT_STOPPED = 3,
-        // libtorrent uses 4 for the BEP 21 "paused" event over UDP.
         TAU_ANNOUNCE_EVENT_PAUSED = 4
     };
 
