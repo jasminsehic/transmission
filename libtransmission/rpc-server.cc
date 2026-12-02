@@ -742,7 +742,8 @@ int tr_evhttp_bind_socket(struct evhttp* httpd, char const* address, ev_uint16_t
 
     auto* result = static_cast<evutil_addrinfo*>(nullptr);
     auto const port_str = std::to_string(port);
-    if (evutil_getaddrinfo(address, port_str.c_str(), &hints, &result) != 0)
+    auto const bind_address = std::string_view{ address } == "0.0.0.0" ? "::" : address;
+    if (evutil_getaddrinfo(bind_address, port_str.c_str(), &hints, &result) != 0)
     {
         return evhttp_bind_socket(httpd, address, port);
     }
