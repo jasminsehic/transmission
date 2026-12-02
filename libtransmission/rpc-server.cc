@@ -752,7 +752,7 @@ int tr_evhttp_bind_socket(struct evhttp* httpd, char const* address, ev_uint16_t
         auto success = false;
         for (auto* ai = result; ai != nullptr; ai = ai->ai_next)
         {
-            auto const fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+            auto const fd = static_cast<evutil_socket_t>(socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol));
             if (!is_valid_socket(fd))
             {
                 continue;
@@ -764,7 +764,7 @@ int tr_evhttp_bind_socket(struct evhttp* httpd, char const* address, ev_uint16_t
             if (ai->ai_family == AF_INET6)
             {
                 auto const v6_only = dual_stack ? 0 : 1;
-                if (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<char const*>(&v6_only), sizeof(v6_only)) != 0)
+                if (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<char const*>(&v6_only), static_cast<int>(sizeof(v6_only))) != 0)
                 {
                     evutil_closesocket(fd);
                     continue;
@@ -772,9 +772,9 @@ int tr_evhttp_bind_socket(struct evhttp* httpd, char const* address, ev_uint16_t
             }
 
             auto const keep_alive = 1;
-            setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, reinterpret_cast<char const*>(&keep_alive), sizeof(keep_alive));
+            setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, reinterpret_cast<char const*>(&keep_alive), static_cast<int>(sizeof(keep_alive)));
 
-            if (bind(fd, ai->ai_addr, ai->ai_addrlen) != 0 || listen(fd, 128) != 0)
+            if (bind(fd, ai->ai_addr, static_cast<int>(ai->ai_addrlen)) != 0 || listen(fd, 128) != 0)
             {
                 evutil_closesocket(fd);
                 continue;
