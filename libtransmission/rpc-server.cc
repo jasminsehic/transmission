@@ -734,60 +734,92 @@ void rpc_server_start_retry_cancel(tr_rpc_server* server)
 
 int tr_evhttp_bind_socket(struct evhttp* httpd, char const* address, ev_uint16_t port)
 {
-    auto hints = evutil_addrinfo{};
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    hints.ai_protocol = IPPROTO_TCP;
-    hints.ai_flags = AI_PASSIVE;
-
-    auto* result = static_cast<evutil_addrinfo*>(nullptr);
-    auto const port_str = std::to_string(port);
-    auto const bind_address = std::string_view{ address } == "0.0.0.0" ? "::" : address;
-    if (evutil_getaddrinfo(bind_address, port_str.c_str(), &hints, &result) != 0)
+    auto bind_address = [httpd, port](char const* host, bool dual_stack)
     {
-        return evhttp_bind_socket(httpd, address, port);
-    }
+        auto hints = evutil_addrinfo{};
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+        hints.ai_protocol = IPPROTO_TCP;
+        hints.ai_flags = AI_PASSIVE;
 
-    auto const fd = socket(result->ai_family, result->ai_socktype, result->ai_protocol);
-    if (!is_valid_socket(fd))
-    {
-        evutil_freeaddrinfo(result);
-        return evhttp_bind_socket(httpd, address, port);
-    }
-
-    evutil_make_socket_nonblocking(fd);
-    evutil_make_listen_socket_reuseable(fd);
-
-    // Allow IPv4 connections on an IPv6 wildcard listener.
-    if (result->ai_family == AF_INET6)
-    {
-        auto const off = 0;
-        if (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<char const*>(&off), sizeof(off)) != 0)
+        auto* result = static_cast<evutil_addrinfo*>(nullptr);
+        auto const port_str = std::to_string(port);
+        if (evutil_getaddrinfo(host, port_str.c_str(), &hints, &result) != 0)
         {
+            return false;
+        }
+
+        auto success = false;
+        for (auto* ai = result; ai != nullptr; ai = ai->ai_next)
+        {
+            auto const fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+            if (!is_valid_socket(fd))
+            {
+                continue;
+            }
+
+            evutil_make_socket_nonblocking(fd);
+            evutil_make_listen_socket_reuseable(fd);
+
+            if (ai->ai_family == AF_INET6)
+            {
+                auto const v6_only = dual_stack ? 0 : 1;
+                if (setsockopt(
+                        fd,
+                        IPPROTO_IPV6,
+                        IPV6_V6ONLY,
+                        reinterpret_cast<char const*>(&v6_only),
+                        sizeof(v6_only)) != 0)
+                {
+                    evutil_closesocket(fd);
+                    continue;
+                }
+            }
+
+            auto const keep_alive = 1;
+            setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, reinterpret_cast<char const*>(&keep_alive), sizeof(keep_alive));
+
+            if (bind(fd, ai->ai_addr, static_cast<ev_socklen_t>(ai->ai_addrlen)) != 0 || listen(fd, 128) != 0)
+            {
+                evutil_closesocket(fd);
+                continue;
+            }
+
+            if (evhttp_accept_socket(httpd, fd) == 0)
+            {
+                success = true;
+                break;
+            }
+
             evutil_closesocket(fd);
-            evutil_freeaddrinfo(result);
-            return evhttp_bind_socket(httpd, address, port);
+        }
+
+        evutil_freeaddrinfo(result);
+        return success;
+    };
+
+    auto const wildcard = std::string_view{ address } == "::" || std::string_view{ address } == "0.0.0.0";
+    if (wildcard)
+    {
+        // Prefer one dual-stack listener. If unavailable, try separate IPv6 and IPv4 listeners.
+        if (bind_address("::", true))
+        {
+            return 0;
+        }
+
+        auto const ipv6_bound = bind_address("::", false);
+        auto const ipv4_bound = bind_address("0.0.0.0", false);
+        if (ipv6_bound || ipv4_bound)
+        {
+            return 0;
         }
     }
-
-    auto const on = 1;
-    setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, reinterpret_cast<char const*>(&on), sizeof(on));
-    if (bind(fd, result->ai_addr, static_cast<ev_socklen_t>(result->ai_addrlen)) != 0 || listen(fd, 128) != 0)
+    else if (bind_address(address, false))
     {
-        evutil_closesocket(fd);
-        evutil_freeaddrinfo(result);
-        return evhttp_bind_socket(httpd, address, port);
+        return 0;
     }
 
-    auto const success = evhttp_accept_socket(httpd, fd) == 0;
-    evutil_freeaddrinfo(result);
-    if (!success)
-    {
-        evutil_closesocket(fd);
-        return evhttp_bind_socket(httpd, address, port);
-    }
-
-    return 0;
+    return evhttp_bind_socket(httpd, address, port);
 }
 
 void start_server(tr_rpc_server* server)
