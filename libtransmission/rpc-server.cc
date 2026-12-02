@@ -28,6 +28,7 @@
 #include <event2/buffer.h>
 #include <event2/http.h>
 #include <event2/listener.h>
+#include <event2/util.h>
 
 #include <fmt/chrono.h>
 #include <fmt/format.h>
@@ -121,7 +122,7 @@ class tr_rpc_address
 {
 public:
     tr_rpc_address()
-        : inet_addr_{ tr_address::any(TR_AF_INET) }
+        : inet_addr_{ tr_address::any(TR_AF_INET6) }
     {
     }
 
@@ -733,16 +734,15 @@ void rpc_server_start_retry_cancel(tr_rpc_server* server)
 
 int tr_evhttp_bind_socket(struct evhttp* httpd, char const* address, ev_uint16_t port)
 {
-#ifdef _WIN32
-    struct addrinfo* result = nullptr;
-    struct addrinfo hints = {};
-    ZeroMemory(&hints, sizeof(hints));
+    auto hints = evutil_addrinfo{};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_protocol = IPPROTO_TCP;
     hints.ai_flags = AI_PASSIVE;
 
-    if (getaddrinfo(address, std::to_string(port).c_str(), &hints, &result) != 0)
+    auto* result = static_cast<evutil_addrinfo*>(nullptr);
+    auto const port_str = std::to_string(port);
+    if (evutil_getaddrinfo(address, port_str.c_str(), &hints, &result) != 0)
     {
         return evhttp_bind_socket(httpd, address, port);
     }
@@ -750,37 +750,43 @@ int tr_evhttp_bind_socket(struct evhttp* httpd, char const* address, ev_uint16_t
     auto const fd = socket(result->ai_family, result->ai_socktype, result->ai_protocol);
     if (!is_valid_socket(fd))
     {
-        freeaddrinfo(result);
+        evutil_freeaddrinfo(result);
         return evhttp_bind_socket(httpd, address, port);
     }
-    evutil_make_socket_nonblocking(static_cast<evutil_socket_t>(fd));
-    evutil_make_listen_socket_reuseable(static_cast<evutil_socket_t>(fd));
 
-    // Making dual stack
+    evutil_make_socket_nonblocking(fd);
+    evutil_make_listen_socket_reuseable(fd);
+
+    // Allow IPv4 connections on an IPv6 wildcard listener.
     if (result->ai_family == AF_INET6)
     {
-        int off = 0;
-        setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<char*>(&off), sizeof(off));
+        auto const off = 0;
+        if (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<char const*>(&off), sizeof(off)) != 0)
+        {
+            evutil_closesocket(fd);
+            evutil_freeaddrinfo(result);
+            return evhttp_bind_socket(httpd, address, port);
+        }
     }
-    // Set keep alive
-    int on = 1;
-    setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, reinterpret_cast<char*>(&on), sizeof(on));
-    if (bind(fd, result->ai_addr, static_cast<int>(result->ai_addrlen)) != 0 || listen(fd, 128) == -1)
+
+    auto const on = 1;
+    setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, reinterpret_cast<char const*>(&on), sizeof(on));
+    if (bind(fd, result->ai_addr, static_cast<ev_socklen_t>(result->ai_addrlen)) != 0 || listen(fd, 128) != 0)
     {
-        closesocket(fd);
-        freeaddrinfo(result);
+        evutil_closesocket(fd);
+        evutil_freeaddrinfo(result);
         return evhttp_bind_socket(httpd, address, port);
     }
-    if (evhttp_accept_socket(httpd, static_cast<evutil_socket_t>(fd)) == 0)
+
+    auto const success = evhttp_accept_socket(httpd, fd) == 0;
+    evutil_freeaddrinfo(result);
+    if (!success)
     {
-        freeaddrinfo(result);
-        return 0;
+        evutil_closesocket(fd);
+        return evhttp_bind_socket(httpd, address, port);
     }
-    // Fallback
-    closesocket(fd);
-    freeaddrinfo(result);
-#endif
-    return evhttp_bind_socket(httpd, address, port);
+
+    return 0;
 }
 
 void start_server(tr_rpc_server* server)
