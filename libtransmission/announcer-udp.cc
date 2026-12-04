@@ -247,7 +247,7 @@ struct tau_announce_request
         payload.add_uint64(in.down);
         payload.add_uint64(in.leftUntilComplete);
         payload.add_uint64(in.up);
-        payload.add_uint32(get_tau_announce_event(in.event));
+        payload.add_uint32(get_tau_announce_event(in));
         if (announce_ip && announce_ip->is_ipv4())
         {
             // Since size of IP field is only 4 bytes long, we can only announce IPv4 addresses
@@ -322,7 +322,8 @@ struct tau_announce_request
         TAU_ANNOUNCE_EVENT_NONE = 0,
         TAU_ANNOUNCE_EVENT_COMPLETED = 1,
         TAU_ANNOUNCE_EVENT_STARTED = 2,
-        TAU_ANNOUNCE_EVENT_STOPPED = 3
+        TAU_ANNOUNCE_EVENT_STOPPED = 3,
+        TAU_ANNOUNCE_EVENT_PAUSED = 4
     };
 
     PayloadBuffer payload;
@@ -334,9 +335,16 @@ struct tau_announce_request
     tr_announce_response response = {};
 
 private:
-    [[nodiscard]] static constexpr tau_announce_event get_tau_announce_event(tr_announce_event e)
+    [[nodiscard]] static constexpr tau_announce_event get_tau_announce_event(tr_announce_request const& in)
     {
-        switch (e)
+        // BEP 21 requires partial seeds to identify themselves on every announce.
+        // Keep stopped as stopped so the tracker can remove the peer.
+        if (in.partial_seed && in.event != TR_ANNOUNCE_EVENT_STOPPED)
+        {
+            return TAU_ANNOUNCE_EVENT_PAUSED;
+        }
+
+        switch (in.event)
         {
         case TR_ANNOUNCE_EVENT_COMPLETED:
             return TAU_ANNOUNCE_EVENT_COMPLETED;

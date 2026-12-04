@@ -306,7 +306,7 @@ protected:
         uint64_t downloaded = 0;
         uint64_t left = 0;
         uint64_t uploaded = 0;
-        uint32_t event = 0; // 0: none; 1: completed; 2: started; 3: stopped
+        uint32_t event = 0; // 0: none; 1: completed; 2: started; 3: stopped; 4: paused (BEP 21)
         uint32_t ip_address = 0;
         uint32_t key;
         uint32_t num_want = static_cast<uint32_t>(-1); // default
@@ -321,7 +321,32 @@ protected:
         EXPECT_EQ(expected.down, actual.downloaded);
         EXPECT_EQ(expected.leftUntilComplete, actual.left);
         EXPECT_EQ(expected.up, actual.uploaded);
-        // EXPECT_EQ(foo, actual.event); ; // 0: none; 1: completed; 2: started; 3: stopped // FIXME
+        auto expected_event = 0U;
+        if (expected.partial_seed && expected.event != TR_ANNOUNCE_EVENT_STOPPED)
+        {
+            expected_event = 4U;
+        }
+        else
+        {
+            switch (expected.event)
+            {
+            case TR_ANNOUNCE_EVENT_COMPLETED:
+                expected_event = 1U;
+                break;
+
+            case TR_ANNOUNCE_EVENT_STARTED:
+                expected_event = 2U;
+                break;
+
+            case TR_ANNOUNCE_EVENT_STOPPED:
+                expected_event = 3U;
+                break;
+
+            default:
+                break;
+            }
+        }
+        EXPECT_EQ(expected_event, actual.event);
         // EXPECT_EQ(foo, actual.ip_address); // FIXME
         EXPECT_EQ(expected.key, static_cast<int>(actual.key));
         EXPECT_EQ(expected.numwant, static_cast<int64_t>(actual.num_want));
@@ -699,6 +724,7 @@ TEST_F(AnnouncerUdpTest, canAnnounceIPv4)
 
     auto const request = tr_announce_request{
         .event = TR_ANNOUNCE_EVENT_STARTED,
+        .partial_seed = true,
         .port = tr_port::from_host(80),
         .key = 0xCAFE,
         .numwant = 20,
